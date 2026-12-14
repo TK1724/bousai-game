@@ -2991,10 +2991,13 @@ html.pc-only-device body {
 #game-bgm-replay a:hover {
     background: rgba(30, 30, 30, 0.95);
 }
-</style><script role="script" id="twine-user-script" type="text/twine-javascript">Config.macros.typeSkipKey = "Enter";
+</style><script role="script" id="twine-user-script" type="text/twine-javascript">// 左側のサイドバーを削除
+UIBar.destroy();
+
+Config.macros.typeSkipKey = "Enter";
 
 // 開発用：false の間は研究データを外部へ送信しない
-window.STUDY_SEND_ENABLED = true;
+window.STUDY_SEND_ENABLED = false;
 
 // 選択肢のキーボード操作
 $(document).on('keydown', function (event) {
