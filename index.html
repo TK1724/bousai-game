@@ -4331,7 +4331,7 @@ window.sendPostSurveyToGoogle = function () {
 
 
 	/* 二重送信防止 */
-	if (v.postSurveySent) {
+	if (v.postSurveySent && !setup.cm.idsValid()) {
 		console.log('事後アンケートは送信済みです');
 		return Promise.resolve();
 	}
@@ -4464,7 +4464,10 @@ window.sendPostSurveyToGoogle = function () {
 		return Promise.resolve();
 	}
 
-	/* 実際に送信を開始するときだけ二重送信を防ぐ */
+	/* 調査会社経由の場合は、保存確認を待つ。 */
+	if (setup.cm.idsValid()) {
+		return setup.cm.savePost(data);
+	}
 	v.postSurveySent = true;
 
 	return fetch(
@@ -4585,6 +4588,61 @@ window.sendPostSurveyToGoogle = function () {
     const monitorId = params.get("id") || "";
     const surveyId = params.get("eqtid") || "";
 
+    let finishing = false;
+    let postTask = null;
+    const checkOnly = params.get("cmcheck") === "1" && !params.has("id") && !params.has("eqtid");
+
+    // 応答の取り違えを防ぐため、通信ごとに使い捨ての番号を作る。
+    // 調査会社のIDや事後アンケートの回答は応答に含めない。
+    async function requestCompletion(data) {
+        const random = window.crypto.getRandomValues(new Uint8Array(16));
+        const requestId = Array.from(random, n => n.toString(16).padStart(2, "0")).join("");
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 25000);
+        try {
+            // 事後回答と完了IDは保存結果を読み取ってから次に進む。
+            const response = await fetch(window.STUDY_API_URL, {
+                method: "POST",
+                mode: "cors",
+                credentials: "omit",
+                redirect: "follow",
+                referrerPolicy: "no-referrer",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify(Object.assign({ requestId: requestId }, data)),
+                signal: controller.signal
+            });
+            if (!response.ok) return false;
+            const reply = await response.json();
+            return !!reply && reply.version === "cm-id-v2" && reply.ok === true && reply.type === data.type &&
+                   reply.requestId === requestId;
+        } catch (_) {
+            return false;
+        } finally {
+            window.clearTimeout(timer);
+        }
+    }
+
+    function showFinishStatus(message, busy) {
+        const panels = document.querySelectorAll("#passages .pre-game-panel");
+        const panel = panels[panels.length - 1];
+        if (!panel) {
+            if (!busy) alert(message);
+            return;
+        }
+        const button = panel.querySelector("button.macro-button");
+        if (button) button.disabled = busy;
+        let status = panel.querySelector("#cm-finish-status");
+        if (!status) {
+            status = document.createElement("p");
+            status.id = "cm-finish-status";
+            status.setAttribute("role", "status");
+            status.setAttribute("aria-live", "polite");
+            panel.appendChild(status);
+        }
+        status.style.setProperty("color", busy ? "#23405a" : "#a2211c", "important");
+        status.textContent = message;
+    }
+
     setup.cm = {
 
         // 冒頭の送信設定に連動します。パッセージ側からは従来どおり setup.cm.testMode で参照できます。
@@ -4596,6 +4654,24 @@ window.sendPostSurveyToGoogle = function () {
         idsValid: function () {
             return /^[A-Za-z0-9]{40}$/.test(monitorId) &&
                    /^[A-Za-z0-9]{16,64}$/.test(surveyId);
+        },
+
+        // 事後アンケートで始めた通信を終了ボタンでも共有する。
+        // 再試行時は同じ参加者の記録をサーバー側で照合し、二重登録を防ぐ。
+        savePost: function (data) {
+            const pid = data.participantId;
+            if (!pid || this.testMode || !this.idsValid()) return Promise.resolve(false);
+            if (postTask && postTask.pid === pid) return postTask.promise;
+            const task = {pid: pid};
+            postTask = task;
+            task.promise = requestCompletion(data).catch(() => false).then(function (saved) {
+                if (postTask === task) {
+                    if (State.variables.participantId === pid) State.variables.postSurveySent = saved;
+                    if (!saved) postTask = null;
+                }
+                return saved;
+            });
+            return task.promise;
         },
 
         // クロス・マーケティングへ返すURLを作成
@@ -4617,7 +4693,7 @@ window.sendPostSurveyToGoogle = function () {
         },
 
         // 最後の終了ボタンを押したときの処理
-        finish: function () {
+        finish: async function () {
 
             if (State.variables.postSurveyCompleted !== true) {
                 alert("事後アンケートが完了していません。");
@@ -4643,13 +4719,62 @@ window.sendPostSurveyToGoogle = function () {
                 return;
             }
 
-            // 本調査で調査会社の完了ページへ移動
-            window.location.replace(url);
+            const pid = State.variables.participantId;
+            if (typeof pid !== "string" || !/^P-[0-9]{13}-[0-9]{4}$/.test(pid)) {
+                alert("参加者情報を確認できません。画面を閉じずに調査担当者へお問い合わせください。");
+                return;
+            }
+            if (finishing) return;
+            finishing = true;
+            showFinishStatus("終了処理中です。画面を閉じずにお待ちください。", true);
+
+            try {
+                const surveySaved = await window.sendPostSurveyToGoogle();
+                if (!surveySaved || this.testMode || State.variables.participantId !== pid ||
+                    State.variables.postSurveyCompleted !== true) {
+                    throw new Error("事後回答の保存を確認できません。");
+                }
+                const saved = await requestCompletion({
+                    type: "cm_completion",
+                    participantId: pid,
+                    monitorId: monitorId
+                });
+                if (!saved || State.variables.participantId !== pid ||
+                    State.variables.postSurveyCompleted !== true || this.testMode) {
+                    throw new Error("完了IDの保存を確認できません。");
+                }
+                // 大学側で保存を確認してから、元のURLに移動する。
+                window.location.replace(url);
+            } catch (_) {
+                finishing = false;
+                showFinishStatus(
+                    "終了処理を確認できませんでした。ページを閉じずに、少し待ってから" +
+                    "もう一度「調査を終了する」を押してください。繰り返し表示される場合は調査担当者へお問い合わせください。",
+                    false
+                );
+            }
         }
     };
 
-})();
+    // 管理者がゲームの公開URLに ?cmcheck=1 を付けて開いた場合だけ応答を確認する。
+    // 回答者のIDや研究データは送らず、行も追加しない。
+    if (checkOnly) {
+        if (setup.cm.testMode) {
+            alert("送信設定がオフのため、接続確認を行いません。");
+        } else {
+            // 確認専用タブでは、誤ってゲームを進めても研究データを送らない。
+            window.STUDY_SEND_ENABLED = false;
+            requestCompletion({ type: "cm_check" }).then(function (ok) {
+                alert(ok
+                    ? "接続確認に成功しました。回答完了ID保存版の応答と見出しを確認しました。データは追加していません。このタブを閉じてください。"
+                    : "接続を確認できませんでした。Apps Script の設定、公開バージョン、アクセス権限、通信状況をご確認ください。このタブを閉じてください。");
+            }).catch(function () {
+                alert("接続を確認できませんでした。ブラウザと通信環境をご確認ください。");
+            });
+        }
+    }
 
+})();
 </script><tw-tag name="widget" color="purple"></tw-tag><tw-passagedata pid="1" name="妖精登場" tags="" position="850,1375" size="100,100">&lt;&lt;audio &quot;rain01&quot; stop&gt;&gt;
 &lt;&lt;audio &quot;rain02&quot; stop&gt;&gt;
 &lt;&lt;audio &quot;rain03&quot; stop&gt;&gt;
