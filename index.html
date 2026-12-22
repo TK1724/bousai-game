@@ -2996,8 +2996,10 @@ UIBar.destroy();
 
 Config.macros.typeSkipKey = "Enter";
 
-// 開発用：false の間は研究データを外部へ送信しない
-window.STUDY_SEND_ENABLED = false;
+// 送信設定を変えるときは、下の1行だけを変更してください。
+// true ＝ 本調査・調査会社の接続テスト用。研究データを送信し、終了時に調査会社の完了ページへ移動します。
+// false ＝ 手元での動作確認用。研究データの送信と調査会社の完了ページへの移動を両方止めます。
+window.STUDY_SEND_ENABLED = true;
 
 // 選択肢のキーボード操作
 $(document).on('keydown', function (event) {
@@ -4273,14 +4275,13 @@ window.sendPreSurveyToGoogle = function () {
 	}
 
 
-	/* 二重送信を防ぐため先にtrue */
-	v.preSurveySent = true;
-
-
 	if (window.STUDY_SEND_ENABLED !== true) {
 		console.log("[開発モード] 事前アンケート送信停止", data);
 		return Promise.resolve();
 	}
+
+	/* 実際に送信を開始するときだけ二重送信を防ぐ */
+	v.preSurveySent = true;
 
 	return fetch(
 		window.STUDY_API_URL,
@@ -4458,13 +4459,13 @@ window.sendPostSurveyToGoogle = function () {
 	};
 
 
-	v.postSurveySent = true;
-
-
 	if (window.STUDY_SEND_ENABLED !== true) {
 		console.log("[開発モード] 事後アンケート送信停止", data);
 		return Promise.resolve();
 	}
+
+	/* 実際に送信を開始するときだけ二重送信を防ぐ */
+	v.postSurveySent = true;
 
 	return fetch(
 		window.STUDY_API_URL,
@@ -4586,9 +4587,10 @@ window.sendPostSurveyToGoogle = function () {
 
     setup.cm = {
 
-        // true：テスト用（実際の完了URLへは移動しない）
-        // false：本調査用
-        testMode: false,
+        // 冒頭の送信設定に連動します。パッセージ側からは従来どおり setup.cm.testMode で参照できます。
+        get testMode() {
+            return window.STUDY_SEND_ENABLED !== true;
+        },
 
         // 2つのIDが指定された形式か確認
         idsValid: function () {
@@ -4632,20 +4634,11 @@ window.sendPostSurveyToGoogle = function () {
                 return;
             }
 
-            // テスト中は実際の完了ページへ移動しない
+            // 手元での動作確認では完了URLを作るところまでにする
             if (this.testMode) {
                 alert(
-                    "テスト成功：完了URLを作成できました。" +
-                    "実際の調査会社サイトへは移動しません。"
-                );
-                return;
-            }
-
-            // Googleへの研究データ送信がオフなら移動を止める
-            if (window.STUDY_SEND_ENABLED !== true) {
-                alert(
-                    "研究データの送信設定がオフになっています。" +
-                    "調査担当者へお問い合わせください。"
+                    "開発用の動作確認が完了しました。" +
+                    "研究データは送信せず、調査会社の完了ページにも移動しません。"
                 );
                 return;
             }
